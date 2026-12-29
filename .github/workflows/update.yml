@@ -1,0 +1,31 @@
+name: Update TV site
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build site and download guides
+        run: |
+          mkdir site
+          cp index.html site/
+          if [ -f channels.m3u ]; then cp channels.m3u site/; fi
+          for c in al ar am au at bs by be bo ba br bg ca cl co cr hr cw cz dk do ec eg sv fi fr ge de gh gr gt hn hk hu is in id il it jm lv lt lu mk my mt mx me nl nz ni no pa py pe pl pt ro ru sa rs sg si za es se ch tw th tr ug uk uy ve vn; do
+            curl -fsSL --retry 2 -A "Mozilla/5.0" -o "site/epg-$c.xml.gz" "https://iptv-epg.org/files/epg-$c.xml.gz" || echo "::warning::No guide for $c"
+            sleep 1
+          done
+          ls site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4

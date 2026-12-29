@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global TV Schedule</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Barlow:wght@400;600&family=Comic+Neue:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9edf2;--card:#fff;--ink:#101a33;--mute:#56607a;--line:#c5ccd9;--on:#1d46c4;--dead:#c90000}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101a33;--card:#18254a;--ink:#f2f4f8;--mute:#aab3cc;--line:#33416b;--on:#ffd93b;--dead:#ff4d4d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Barlow,sans-serif}
+.bars{height:14px;background:linear-gradient(90deg,#ddd 0 14.3%,#dd0 0 28.6%,#0cc 0 42.9%,#0b0 0 57.2%,#c0c 0 71.5%,#c00 0 85.8%,#00c 0)}
+main{max-width:1200px;margin:auto;padding:20px}
+h1{font:700 clamp(40px,8vw,76px)/.95 'Barlow Condensed',sans-serif;margin:8px 0 16px}
+.controls{display:flex;flex-wrap:wrap;gap:8px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);padding:9px 12px}
+button{cursor:pointer}
+#q{flex:1;min-width:180px}
+#status{color:var(--mute);min-height:42px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));gap:12px}
+article{background:var(--card);border-top:4px solid var(--on);padding:12px}
+h2{font:700 24px/1.1 'Barlow Condensed',sans-serif;margin:0 0 8px;overflow-wrap:anywhere}
+ol{list-style:none;margin:0;padding:0;max-height:230px;overflow:auto}
+li{display:flex;gap:10px;padding:5px 0;border-top:1px solid var(--line)}
+time{min-width:66px;font-weight:600;font-variant-numeric:tabular-nums}
+li.now{color:var(--on);font-weight:600}
+article.dead{border:3px solid var(--dead);color:var(--dead)}
+.x{font:40px Impact,'Anton',Haettenschweiler,sans-serif;text-align:center;padding:18px 0}
+#more{display:block;margin:20px auto}
+footer{color:var(--mute);margin-top:30px}
+a{color:inherit}
+h2{display:flex;align-items:center;gap:10px}
+.logo{width:48px;height:48px;flex:none;display:grid;place-items:center;object-fit:contain;background:#d5d9e0;padding:3px}
+span.logo{color:#fff;font:700 30px 'Comic Sans MS','Comic Neue',cursive}
+dialog{width:min(900px,95vw);background:var(--card);color:var(--ink);border:1px solid var(--line)}
+video{width:100%;aspect-ratio:16/9;background:#000}
+</style>
+</head>
+<body>
+<div class="bars"></div>
+<main>
+<h1>Global TV Schedule</h1>
+<div class="controls">
+<select id="country" aria-label="Country"></select>
+<input type="date" id="date" aria-label="Date">
+<input type="search" id="q" placeholder="Search channels or shows" aria-label="Search">
+<select id="filter" aria-label="Show"><option value="all">All channels</option><option value="live">With listings</option><option value="dead">Dead only</option></select>
+<button id="reload">Refresh</button>
+</div>
+<p id="status" role="status">Loading channels…</p>
+<div id="grid"></div>
+<button id="more" hidden>Show more channels</button>
+<footer>Channel list: <a href="https://github.com/iptv-org/database">iptv-org</a>. Schedules: <a href="https://iptv-epg.org/guides">IPTV-EPG.org</a>, with <a href="https://www.tvmaze.com">TVMaze</a> (CC BY-SA) as backup. Times are in your local time zone. “Dead” means no listing was found for that date; the channel may still be on air.</footer>
+</main>
+<dialog id="player" aria-labelledby="pname">
+<h2 id="pname"></h2>
+<video id="video" controls playsinline></video>
+<p id="pmsg" role="status"></p>
+<button id="close">Close player</button>
+</dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+// YOUR CURATED LIST: put your M3U files or URLs here, in quotes, separated by commas.
+const MY_PLAYLISTS=['channels.m3u'];
+// Or paste the lines of your M3U between the backticks. This also works when you double-click the page.
+const MY_CHANNELS=`
+`;
+const failed=new Set(), logos=new Map(), colors=new Map();
+function square(name){
+  if(!colors.has(name)) colors.set(name,`hsl(${Math.floor(Math.random()*360)} 70% 35%)`);
+  const e=el('span',([...name.trim()][0]||'?').toUpperCase(),'logo');
+  e.style.background=colors.get(name); e.setAttribute('aria-hidden','true');
+  return e;
+}
+function logo(r){
+  if(!r.logo) return square(r.name);
+  const img=el('img','','logo');
+  img.alt=''; img.loading='lazy'; img.referrerPolicy='no-referrer';
+  img.onerror=()=>img.replaceWith(square(r.name));
+  img.src=r.logo; return img;
+}
+let hls=null, timer;
+const isDead=r=>r.url?failed.has(r.url):!noGuide&&!r.items.length;
+const IPTV='https://iptv-org.github.io/api/';
+let channels=[], rows=[], shown=60, run=0, playlist=null;
+const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,'and').replace(/\+/g,'plus').replace(/[^\p{L}\p{N}]/gu,'').replace(/(hd|channel)$/,'');
+async function get(url){
+  const r=await fetch(url,{signal:AbortSignal.timeout(30000)});
+  if(!r.ok) throw new Error(r.status);
+  return r.json();
+}
+function el(tag,text,cls){
+  const e=document.createElement(tag);
+  if(text) e.textContent=text;
+  if(cls) e.className=cls;
+  return e;
+}
+let from='', opened=null, noGuide=false;
+function add(map,name,item,extra){
+  const k=norm(name);
+  if(!map.has(k)) map.set(k,{name,items:[],...extra});
+  if(item) map.get(k).items.push(item);
+}
+const xmlTime=t=>Date.parse((t||'').replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\s*(?:([+-]\d\d)(\d\d))?.*$/,(m,y,mo,d,h,mi,sec,oh,om)=>`${y}-${mo}-${d}T${h}:${mi}:${sec}${oh?oh+':'+om:'Z'}`));
+async function xmlText(blob){
+  const head=new Uint8Array(await blob.slice(0,2).arrayBuffer());
+  if(head[0]!==31||head[1]!==139) return blob.text();
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+async function guide(code,date){
+  const file=`epg-${code.toLowerCase()}.xml`;
+  // A copy next to this page wins. The US guide is too large to download in a browser.
+  const remote='https://iptv-epg.org/files/'+file;
+  const urls=code==='US'?[file,file+'.gz']:[file,file+'.gz',remote+'.gz',remote];
+  if(opened) urls.unshift(URL.createObjectURL(opened));
+  for(const u of urls){
+    try{
+      const r=await fetch(u,{signal:AbortSignal.timeout(60000)});
+      if(!r.ok) continue;
+      const x=new DOMParser().parseFromString(await xmlText(await r.blob()),'text/xml');
+      const map=new Map(), ids=new Map(), start=Date.parse(date+'T00:00'), end=start+864e5;
+      for(const c of x.querySelectorAll('channel')){
+        const name=(c.querySelector('display-name')?.textContent||c.id).replace(/^[A-Z]{2} - /,'').trim();
+        ids.set(c.id,name);
+        add(map,name,null,{id:c.id,logo:c.querySelector('icon')?.getAttribute('src')});
+      }
+      for(const p of x.querySelectorAll('programme')){
+        const a=xmlTime(p.getAttribute('start')), z=xmlTime(p.getAttribute('stop'))||a+18e5;
+        const name=ids.get(p.getAttribute('channel'));
+        if(name&&a<end&&z>start) add(map,name,{airstamp:new Date(a).toISOString(),runtime:(z-a)/6e4,show:{name:p.querySelector('title')?.textContent||'Untitled'}});
+      }
+      if([...map.values()].some(v=>v.items.length)) return map;
+    }catch(e){}
+  }
+  return new Map();
+}
+async function load(){
+  const id=++run, code=$('country').value, date=$('date').value;
+  $('status').textContent='Loading schedules…';
+  $('grid').replaceChildren(); $('more').hidden=true; rows=[];
+  let listings=new Map(), source='iptv-epg.org';
+  try{
+    listings=await guide(code,date);
+  }catch(e){}
+  if(!listings.size){
+    source='TVMaze';
+    try{
+      for(const ep of await get(`https://api.tvmaze.com/schedule?country=${code==='UK'?'GB':code}&date=${date}`)){
+        const net=ep.show?.network||ep.show?.webChannel;
+        if(net) add(listings,net.name,ep);
+      }
+    }catch(e){
+      if(!playlist){
+        if(id===run) $('status').textContent='No schedule source responded. Check your connection, then press Refresh.';
+        return;
+      }
+      source='none';
+    }
+  }
+  if(id!==run) return;
+  noGuide=!listings.size;
+  from=noGuide?'none':source;
+  const used=new Set();
+  for(const c of playlist||channels.filter(c=>c.country===code)){
+    const cid=c.tvg||c.id;
+    const byId=cid&&[...listings].find(([k,v])=>v.id===cid&&!used.has(k))?.[0];
+    const k=[byId,...[c.name,...(c.alt_names||[])].map(norm)].find(k=>k&&listings.has(k)&&!used.has(k));
+    if(k) used.add(k);
+    rows.push({name:c.name,url:c.url,logo:c.logo||logos.get(c.id)||listings.get(k)?.logo,items:k?listings.get(k).items:[]});
+  }
+  if(!playlist) for(const [k,v] of listings) if(!used.has(k)) rows.push(v);
+  rows.sort((a,b)=>!!b.items.length-!!a.items.length||a.name.localeCompare(b.name));
+  shown=60; draw();
+}
+function draw(){
+  const q=$('q').value.trim().toLowerCase(), f=$('filter').value;
+  const list=rows.filter(r=>(f==='all'||(f==='live'?r.items.length>0:isDead(r)))&&
+    (!q||r.name.toLowerCase().includes(q)||r.items.some(e=>e.show.name.toLowerCase().includes(q))));
+  const live=rows.filter(r=>r.items.length).length;
+  $('status').textContent=(noGuide?'No schedule data loaded for this country and date. ':'')+`${live} channels with listings, ${rows.filter(isDead).length} dead. ${list.length} match your view. Schedule source: ${from}.${playlist?'':' No Watch buttons yet: your playlist did not load.'}`;
+  const now=Date.now();
+  $('grid').replaceChildren(...list.slice(0,shown).map(r=>{
+    const card=el('article','',isDead(r)?'dead':'');
+    const h=el('h2'); h.append(logo(r),el('span',r.name)); card.append(h);
+    if(r.url){const b=el('button','Watch live');b.onclick=()=>watch(r);card.append(b);}
+    if(isDead(r)){card.append(el('div','DEAD x_x','x'));return card;}
+    if(!r.items.length){card.append(el('p','No schedule found for this date.'));return card;}
+    const ol=el('ol');
+    [...r.items].sort((a,b)=>Date.parse(a.airstamp)-Date.parse(b.airstamp)).forEach(e=>{
+      const start=Date.parse(e.airstamp), on=now>=start&&now<start+(e.runtime||30)*6e4;
+      const li=el('li','',on?'now':'');
+      li.append(el('time',start?new Date(start).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'TBA'),
+        el('span',e.show.name+(e.name?`: ${e.name}`:'')+(on?' (on now)':'')));
+      ol.append(li);
+    });
+    card.append(ol); return card;
+  }));
+  $('more').hidden=list.length<=shown;
+}
+function parse(text){
+  const out=[]; let name='', pic='', tvg='';
+  for(const line of text.split(/\r?\n/).map(l=>l.trim())){
+    if(line.startsWith('#EXTINF')) tvg=line.match(/tvg-id="([^"]*)"/)?.[1]||'', pic=line.match(/tvg-logo="([^"]*)"/)?.[1]||'', name=line.replace(/^(?:[^,"]|"[^"]*")*,/,'').trim();
+    else if(line&&!line.startsWith('#')&&name){
+      out.push({name,url:line,logo:pic,tvg,alt_names:[name.replace(/\([^)]*\)|\[[^\]]*\]/g,'')]});
+      name='';
+    }
+  }
+  return out;
+}
+async function loadMine(){
+  const got=await Promise.all(MY_PLAYLISTS.map(async u=>{
+    try{const r=await fetch(u);return r.ok?parse(await r.text()):[];}catch(e){return [];}
+  }));
+  const all=[...parse(MY_CHANNELS),...got.flat()];
+  playlist=all.length?all:null;
+}
+function stop(){
+  clearTimeout(timer);
+  if(hls){hls.destroy();hls=null;}
+  const v=$('video'); v.onerror=v.oncanplay=null; v.pause(); v.removeAttribute('src'); v.load();
+}
+function watch(r){
+  stop();
+  const v=$('video');
+  $('pname').textContent=r.name; $('pmsg').textContent='Connecting…';
+  $('player').showModal();
+  const fail=()=>{stop();failed.add(r.url);$('pmsg').textContent='DEAD x_x: this stream did not play.';draw();};
+  timer=setTimeout(fail,20000);
+  v.oncanplay=()=>{clearTimeout(timer);failed.delete(r.url);$('pmsg').textContent='';draw();};
+  v.onerror=fail;
+  if(/\.m3u8(\?|$)/i.test(r.url)&&window.Hls&&Hls.isSupported()){
+    hls=new Hls();
+    hls.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal) fail();});
+    hls.loadSource(r.url); hls.attachMedia(v);
+  }else v.src=r.url;
+  v.play().catch(()=>{});
+}
+$('close').onclick=()=>$('player').close();
+$('player').onclose=stop;
+async function init(){
+  const d=new Date();
+  $('date').value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+  try{
+    const [all,countries]=await Promise.all([get(IPTV+'channels.json'),get(IPTV+'countries.json')]);
+    channels=all.filter(c=>!c.is_nsfw&&!c.closed);
+    countries.sort((a,b)=>a.name.localeCompare(b.name));
+    $('country').replaceChildren(...countries.map(c=>new Option(c.name,c.code)));
+    $('country').value='FR';
+    await loadMine();
+    if(!playlist){
+      try{(await get(IPTV+'logos.json')).forEach(l=>{if(!logos.has(l.channel)||l.in_use&&!l.feed) logos.set(l.channel,l.url);});}catch(e){}
+    }
+    load();
+  }catch(e){
+    $('status').textContent='The channel list did not load. Check your connection, then press Refresh.';
+  }
+}
+$('country').onchange=$('date').onchange=load;
+$('q').oninput=$('filter').onchange=()=>{shown=60;draw()};
+$('more').onclick=()=>{shown+=60;draw()};
+$('reload').onclick=()=>channels.length?load():init();
+init();
+</script>
+</body>
+</html>

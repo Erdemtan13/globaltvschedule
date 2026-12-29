@@ -67,6 +67,18 @@ const MY_PLAYLISTS=['channels.m3u'];
 // Or paste the lines of your M3U between the backticks. This also works when you double-click the page.
 const MY_CHANNELS=`
 `;
+let own=null;
+const lists=new Map();
+async function countryList(code){
+  if(!lists.has(code)){
+    try{
+      const r=await fetch(`https://iptv-org.github.io/iptv/countries/${code.toLowerCase()}.m3u`,{signal:AbortSignal.timeout(30000)});
+      if(!r.ok) return null;
+      lists.set(code,parse(await r.text()));
+    }catch(e){return null;}
+  }
+  return lists.get(code).length?lists.get(code):null;
+}
 const failed=new Set(), logos=new Map(), colors=new Map();
 function square(name){
   if(!colors.has(name)) colors.set(name,`hsl(${Math.floor(Math.random()*360)} 70% 35%)`);
@@ -140,6 +152,9 @@ async function load(){
   const id=++run, code=$('country').value, date=$('date').value;
   $('status').textContent='Loading schedules…';
   $('grid').replaceChildren(); $('more').hidden=true; rows=[];
+  const list=own||await countryList(code);
+  if(id!==run) return;
+  playlist=list;
   let listings=new Map(), source='iptv-epg.org';
   try{
     listings=await guide(code,date);
@@ -168,7 +183,7 @@ async function load(){
     const byId=cid&&[...listings].find(([k,v])=>v.id===cid&&!used.has(k))?.[0];
     const k=[byId,...[c.name,...(c.alt_names||[])].map(norm)].find(k=>k&&listings.has(k)&&!used.has(k));
     if(k) used.add(k);
-    rows.push({name:c.name,url:c.url,logo:c.logo||logos.get(c.id)||listings.get(k)?.logo,items:k?listings.get(k).items:[]});
+    rows.push({name:c.name,url:c.url,logo:c.logo||logos.get(c.id||c.tvg)||listings.get(k)?.logo,items:k?listings.get(k).items:[]});
   }
   if(!playlist) for(const [k,v] of listings) if(!used.has(k)) rows.push(v);
   rows.sort((a,b)=>!!b.items.length-!!a.items.length||a.name.localeCompare(b.name));
@@ -179,7 +194,7 @@ function draw(){
   const list=rows.filter(r=>(f==='all'||(f==='live'?r.items.length>0:isDead(r)))&&
     (!q||r.name.toLowerCase().includes(q)||r.items.some(e=>e.show.name.toLowerCase().includes(q))));
   const live=rows.filter(r=>r.items.length).length;
-  $('status').textContent=(noGuide?'No schedule data loaded for this country and date. ':'')+`${live} channels with listings, ${rows.filter(isDead).length} dead. ${list.length} match your view. Schedule source: ${from}.${playlist?'':' No Watch buttons yet: your playlist did not load.'}`;
+  $('status').textContent=(noGuide?'No schedule data loaded for this country and date. ':'')+`${live} channels with listings, ${rows.filter(isDead).length} dead. ${list.length} match your view. Schedule source: ${from}.${playlist?'':' No Watch buttons: the stream playlist for this country did not load.'}`;
   const now=Date.now();
   $('grid').replaceChildren(...list.slice(0,shown).map(r=>{
     const card=el('article','',isDead(r)?'dead':'');
@@ -202,7 +217,7 @@ function draw(){
 function parse(text){
   const out=[]; let name='', pic='', tvg='';
   for(const line of text.split(/\r?\n/).map(l=>l.trim())){
-    if(line.startsWith('#EXTINF')) tvg=line.match(/tvg-id="([^"]*)"/)?.[1]||'', pic=line.match(/tvg-logo="([^"]*)"/)?.[1]||'', name=line.replace(/^(?:[^,"]|"[^"]*")*,/,'').trim();
+    if(line.startsWith('#EXTINF')) tvg=line.match(/tvg-id="([^"]*)"/)?.[1].split('@')[0]||'', pic=line.match(/tvg-logo="([^"]*)"/)?.[1]||'', name=line.replace(/^(?:[^,"]|"[^"]*")*,/,'').trim();
     else if(line&&!line.startsWith('#')&&name){
       out.push({name,url:line,logo:pic,tvg,alt_names:[name.replace(/\([^)]*\)|\[[^\]]*\]/g,'')]});
       name='';
@@ -215,7 +230,7 @@ async function loadMine(){
     try{const r=await fetch(u);return r.ok?parse(await r.text()):[];}catch(e){return [];}
   }));
   const all=[...parse(MY_CHANNELS),...got.flat()];
-  playlist=all.length?all:null;
+  own=all.length?all:null;
 }
 function stop(){
   clearTimeout(timer);
@@ -250,7 +265,7 @@ async function init(){
     $('country').replaceChildren(...countries.map(c=>new Option(c.name,c.code)));
     $('country').value='FR';
     await loadMine();
-    if(!playlist){
+    if(!own){
       try{(await get(IPTV+'logos.json')).forEach(l=>{if(!logos.has(l.channel)||l.in_use&&!l.feed) logos.set(l.channel,l.url);});}catch(e){}
     }
     load();

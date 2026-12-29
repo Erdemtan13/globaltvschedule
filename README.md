@@ -1,37 +1,64 @@
 # Global TV Schedule
 
-A website that shows TV schedules for channels around the world.
+> A serverless, zero-maintenance-ambition platform for worldwide television discovery.
 
-## What it does
+Global TV Schedule brings programme guides and live streams together in one lightweight, browser-based interface.
 
-- Shows what's on by country and date, in your local time
-- Lets you search for channels and shows
-- Shows channel logos, or a colored letter square when there's no logo
-- Plays live streams in a built-in player, for channels the site owner has added
-- Marks problem channels in red with **DEAD x_x**
+## Key capabilities
 
-## What "DEAD x_x" means
+| Capability | Description |
+|---|---|
+| Global coverage | Browse channels and schedules by country |
+| Live playback | Watch available streams in the built-in player |
+| Instant search | Find channels and shows |
+| Brand fallback system | No logo? A colored letter square steps in |
+| Advanced failure visualisation | Problem channels are marked **DEAD x_x** |
 
-For a channel with a stream, it means the stream didn't play when you tried it. For a channel without one, it means no schedule was found for that date. The channel may still be on air.
+## System architecture
 
-## Where the data comes from
-
-- Schedules: [IPTV-EPG.org](https://iptv-epg.org/guides), with [TVMaze](https://www.tvmaze.com) (CC BY-SA) as a backup
-- Default channel list and logos: [iptv-org](https://github.com/iptv-org/database)
-
-GitHub Actions is set to refresh the guides every 6 hours. US schedules come from TVMaze, so coverage there is more limited.
-
-## Adding channels
-
-Add two lines per channel to `channels.m3u`:
-
-```
-#EXTINF:-1 tvg-id="SRF1.ch" tvg-logo="https://example.com/logo.png",SRF 1
-https://your-stream-link.m3u8
+```mermaid
+flowchart LR
+    A[IPTV-EPG.org guides] --> B[GitHub Actions]
+    B --> C[GitHub Pages]
+    C --> E[Your browser]
+    D[iptv-org playlists] --> E
+    F[TVMaze backup] --> E
 ```
 
-Only add streams you have permission to share. This file is public, so never include links with passwords.
+## Deployment pipeline
 
-## Good to know
+```mermaid
+flowchart TD
+    A([Push or 6-hour timer]) --> B[Download guides]
+    B --> C[Package site]
+    C --> D([Publish to GitHub Pages])
+```
 
-Some streams won't play in a browser even if they work in other players. Schedules may be incomplete or out of date.
+## Channel status logic
+
+```mermaid
+flowchart TD
+    A{Has a stream link?}
+    A -- Yes --> B{Did playback fail?}
+    B -- Yes --> X[DEAD x_x]
+    B -- No --> Y[Available to try]
+    A -- No --> C{Guide loaded but no listing?}
+    C -- Yes --> X
+    C -- No --> Z[Shown normally]
+```
+
+## Getting started
+
+1. Upload the project to a public GitHub repository.
+2. Set **Settings → Pages → Source** to **GitHub Actions**.
+3. Run **Update TV site** from the **Actions** tab.
+
+To use your own curated channels instead of iptv-org, add them to `channels.m3u`.
+
+## Data partners (they don't know that)
+
+Independent third-party sources, with no affiliation or endorsement: [IPTV-EPG.org](https://iptv-epg.org/guides), [iptv-org](https://github.com/iptv-org/iptv) and [TVMaze](https://www.tvmaze.com) (CC BY-SA).
+
+## Disclaimer
+
+Stream availability and schedule accuracy are not guaranteed. This project hosts no video. A publicly listed stream is not necessarily licensed, and rights holders can request removal by opening an issue.
